@@ -1,0 +1,30 @@
+{
+  "name": "tracking-audit-extension",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Captures what trackers actually do on any page — network requests, cookies, localStorage, DOM mutations, Privacy Sandbox APIs.",
+  "homepage": "https://github.com/Mad-Kat/tracking-audit#readme",
+  "bugs": {
+    "url": "https://github.com/Mad-Kat/tracking-audit/issues"
+  },
+  "license": "ISC",
+  "author": "Luca Schneider",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mad-Kat/tracking-audit.git"
+  },
+  "type": "module",
+  "scripts": {
+    "clean": "rm -rf dist",
+    "typecheck": "tsgo --noEmit",
+    "bundle": "tsdown",
+    "copy-assets": "cp manifest.json src/popup.html dist/ && cp -R icons dist/icons",
+    "build": "npm run clean && npm run bundle && npm run copy-assets",
+    "watch": "tsdown --watch"
+  },
+  "devDependencies": {
+    "@types/chrome": "latest",
+    "@typescript/native-preview": "^7.0.0-dev.20260421.2",
+    "tsdown": "latest"
+  }
+}
