@@ -115,7 +115,7 @@ Each line of the export is one JSON object. Three record shapes share the file:
   "category": "COOKIE_SET | LOCALSTORAGE_SET | SEND_BEACON | DATALAYER_PUSH | SCRIPT_INJECTED | IFRAME_INJECTED | PRIVACY_SANDBOX_FETCH | PRIVACY_SANDBOX_TOPICS | PRIVACY_SANDBOX_INTEREST_GROUP | PRIVACY_SANDBOX_AD_AUCTION | CONSENT_UPDATE",
   "page": "https://…",
   "source": "content_script",
-  "timestamp": "…",
+  "timestamp": "…"
   // category-specific fields
 }
 ```
@@ -140,7 +140,7 @@ payload = json.loads(gzip.decompress(raw))
 
 **Service-worker wake-up race.** `chrome.storage.session.get` (used to restore `isRecording` after an MV3 SW restart) is async. webRequest listeners can fire before the restore completes. We handle this by gating capture at `onCompleted` — which runs after the network round-trip, by which time state is restored — rather than at `onBeforeRequest`. A `lifetimeRequestEvents` counter (exposed via the popup) lets you confirm listeners are firing regardless of recording state.
 
-**No response body access.** MV3 `webRequest` is observation-only — response bodies aren't available. We capture headers (status, cookies, Privacy Sandbox attribution registrations) but not the response body. For an audit focused on what *leaves* the browser, this is the right tradeoff.
+**No response body access.** MV3 `webRequest` is observation-only — response bodies aren't available. We capture headers (status, cookies, Privacy Sandbox attribution registrations) but not the response body. For an audit focused on what _leaves_ the browser, this is the right tradeoff.
 
 ## Files
 
