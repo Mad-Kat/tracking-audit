@@ -1,70 +1,38 @@
 # TrackerAudit
 
-A Chrome MV3 extension that records what trackers actually do on any page — network traffic, cookies, localStorage, DOM injections, Privacy Sandbox API calls — and ships the raw observations as newline-delimited JSON for downstream analysis.
+Chrome MV3 extension that captures what trackers do on any page — network, cookies, localStorage, DOM injections, Privacy Sandbox APIs — as newline-delimited JSON for downstream analysis.
 
-No allow-lists. No opinionated categorization in the UI. Every cross-origin request and every page-world side-effect on the audited page is captured raw; grouping, platform detection, and PII inspection are the job of whatever tool consumes the `.jsonl`.
+No allow-lists. No categorization in the UI. Every cross-origin request and every page-world side-effect is recorded raw; grouping and PII inspection are for whatever tool consumes the `.jsonl`.
 
 ## What it captures
 
-**Network layer** — `chrome.webRequest`:
+**Network** (`chrome.webRequest`) — every cross-origin request except `main_frame`, stylesheets, fonts, media, `chrome-extension://`. URL, method, request/response headers, cookies sent, POST body (gzip bodies base64-encoded), `Set-Cookie`, Privacy Sandbox `Attribution-Reporting-Register-Trigger` / `-Source`.
 
-- Every cross-origin request (except `main_frame` navigation, stylesheets, fonts, media, and `chrome-extension://` traffic)
-- URL, method, headers, cookies sent, POST body (including gzip-compressed payloads, base64-encoded)
-- Response status, response headers, `Set-Cookie`, Privacy Sandbox `Attribution-Reporting-Register-Trigger` / `-Register-Source`
+**Cookies** (`chrome.cookies.onChanged`) — every set/modify/remove/evict/expire. No name filter.
 
-**Cookies layer** — `chrome.cookies.onChanged`:
+**Page (MAIN-world, `document_start`)** — `document.cookie` writes; `localStorage` / `sessionStorage` set & remove with caller stacks; `fetch({attributionReporting})`; `dataLayer.push` (pre-seeded for GTM's inline `gtm.start`); `gtag("consent", …)`; `document.browsingTopics()`; `navigator.{join,leave}AdInterestGroup` / `runAdAuction`.
 
-- Every cookie change (set, modified, removed, evicted, expired). No name filter — downstream decides what's interesting.
+**DOM (isolated world)** — `<script>` and `<iframe>` injection via `MutationObserver`. Same-site scripts (eTLD+1 match with the page) are dropped.
 
-**Page layer** — MAIN-world content script at `document_start`:
+## Install
 
-- `document.cookie` writes (intercepts the setter on `Document.prototype`)
-- `localStorage` / `sessionStorage` set/get/remove — key, value length, caller stack
-- `navigator.sendBeacon(url, data)` — destination host, payload size
-- `window.fetch` with `attributionReporting` option — Privacy Sandbox attribution
-- `window.dataLayer.push` — pre-seeded so GTM's initial `gtm.start` push is captured
-- `window.gtag("consent", ...)` — consent state updates
-- `document.browsingTopics()` — Topics API calls
-- `navigator.joinAdInterestGroup` / `leaveAdInterestGroup` / `runAdAuction` — Protected Audience (FLEDGE)
+1. `chrome://extensions/` → **Developer mode** → **Load unpacked** → select this directory
+2. Pin the icon
+3. **Details → Site access → "On all sites"** (MV3 gates `<all_urls>` behind user consent)
 
-**DOM layer** — isolated-world content script:
+## Use
 
-- `<script>` and `<iframe>` injection via `MutationObserver`
-- Same-site scripts (eTLD+1 match with the page) are dropped so the log isn't flooded by first-party bundles
+1. Click the icon → **Reload & Start** — recording begins and the active tab hard-reloads, so capture starts from the first byte (skips the DNS-prefetch/preconnect chatter Chrome fires while you type a URL).
+2. Browse normally.
+3. Reopen popup → **Stop** → **Export**. Downloads `tracker_capture_<timestamp>.jsonl`.
 
-## Installation
-
-1. Open `chrome://extensions/`
-2. Enable **Developer mode** (top right)
-3. Click **Load unpacked** and select this directory
-4. Pin the extension icon
-
-After install, open **Details → Site access** and confirm **"On all sites"** is selected — `<all_urls>` host-permissions in MV3 are user-gated.
-
-## Usage
-
-1. Navigate to the page you want to audit
-2. Click the extension icon → **Reload & Start**. This starts recording and triggers a cache-bypass reload so the capture begins from the first byte of the fresh page load (avoids DNS-prefetch/preconnect noise Chrome fires while you type the URL).
-3. Browse the site normally
-4. Reopen the popup → **Stop** → **Export**
-5. A `tracker_capture_<timestamp>.jsonl` file is downloaded
-
-The popup shows minimal live counters:
-
-```
-network (3rd-party)     72
-  ↳ known tracker       18
-cookies (chrome API)     9
-page events (content)  241
-```
-
-Plus a diagnostic line with `lifetime-webReq` and `pending` counts so you can tell at a glance if `webRequest` is actually firing or if Site Access is misconfigured.
+The popup shows live counters for network / cookies / page events, and surfaces a warning line only when something's actually wrong (site access missing, or `webRequest` hasn't fired yet).
 
 ## Output format
 
-Each line of the export is one JSON object. Three record shapes share the file:
+Each line is one JSON object. Three record shapes share the file.
 
-**Network capture** (`source` absent, has `url`):
+**Network capture** (no `source`, has `url`):
 
 ```json
 {
@@ -78,78 +46,43 @@ Each line of the export is one JSON object. Three record shapes share the file:
   "bodyDecoded": { },
   "bodyB64": "…",
   "bodySize": 1234,
-  "bodyType": "json|gzip|formData|text|binary",
+  "bodyType": "json|text|formUrlencoded|formData|gzip|binary",
   "request_headers": { },
   "cookies_sent": ["ttcsid", "_ga"],
   "response_status": 200,
   "response_headers": { },
-  "set_cookies": [ { "name": "…", "domain": "…", "samesite": "…", … } ],
+  "set_cookies": [ { "name": "…", "domain": "…", "samesite": "…" } ],
   "privacy_sandbox": { "register_trigger_parsed": { } }
 }
 ```
 
-**Cookie change** (`source: "cookies_api"`):
+`bodyDecoded` is populated for `json` (via `JSON.parse`), `formUrlencoded` (via content-type header), and `formData` (Chrome-parsed). Other types leave it null; downstream parses from `body` / `bodyB64`.
 
-```json
-{
-  "category": "COOKIE_CHANGED",
-  "cause": "explicit",
-  "removed": false,
-  "name": "_fbp",
-  "domain": ".galaxus.ch",
-  "path": "/",
-  "secure": true,
-  "httpOnly": false,
-  "sameSite": "lax",
-  "expirationDate": 1808000000,
-  "value_length": 32,
-  "source": "cookies_api",
-  "timestamp": "…"
-}
-```
+**Cookie change** (`source: "cookies_api"`): `category: "COOKIE_CHANGED"`, `name`, `domain`, `path`, `secure`, `httpOnly`, `sameSite`, `expirationDate`, `value_length`, `partitionKey`, `cause`, `removed`.
 
-**Page event** (`source: "content_script"`):
+**Page event** (`source: "content_script"`): `category` is one of `COOKIE_SET | LOCALSTORAGE_SET | LOCALSTORAGE_REMOVE | SESSIONSTORAGE_SET | DATALAYER_PUSH | SCRIPT_INJECTED | IFRAME_INJECTED | PRIVACY_SANDBOX_FETCH | PRIVACY_SANDBOX_TOPICS | PRIVACY_SANDBOX_INTEREST_GROUP | PRIVACY_SANDBOX_AD_AUCTION | CONSENT_UPDATE`. Plus `page` and category-specific fields.
 
-```json
-{
-  "category": "COOKIE_SET | LOCALSTORAGE_SET | SEND_BEACON | DATALAYER_PUSH | SCRIPT_INJECTED | IFRAME_INJECTED | PRIVACY_SANDBOX_FETCH | PRIVACY_SANDBOX_TOPICS | PRIVACY_SANDBOX_INTEREST_GROUP | PRIVACY_SANDBOX_AD_AUCTION | CONSENT_UPDATE",
-  "page": "https://…",
-  "source": "content_script",
-  "timestamp": "…"
-  // category-specific fields
-}
-```
-
-## Decoding compressed payloads
-
-Clarity session replays and some TikTok beacons ship as gzip. `bodyType` reports `gzip` and `bodyB64` carries the raw bytes:
+## Decoding gzip bodies
 
 ```python
 import base64, gzip, json
-raw = base64.b64decode(record["bodyB64"])
-payload = json.loads(gzip.decompress(raw))
+payload = json.loads(gzip.decompress(base64.b64decode(record["bodyB64"])))
 ```
 
 ## Architecture notes
 
-**MAIN-world vs ISOLATED-world content scripts.** Content scripts registered in the normal (isolated) world share the DOM with the page but have separate JS prototypes — so overriding `Document.prototype.cookie` from there does nothing to the page's cookie writes. The hooks on `document.cookie`, `Storage`, `fetch`, `sendBeacon`, `gtag`, `dataLayer`, and the Privacy Sandbox navigator APIs run in MAIN world (`"world": "MAIN"` in manifest, Chrome 111+) and post events to the isolated-world bridge via `window.postMessage`, which forwards to the service worker.
-
-**`dataLayer` pre-seed.** GTM's inline snippet runs synchronously (`w[l] = w[l] || []; w[l].push({'gtm.start':…})`). A polling patch misses that first push. Instead, we define `window.dataLayer` with a getter/setter before page scripts run, so any assignment or push is instrumented immediately.
-
-**First-party detection.** Plain eTLD+1 comparison (last two hostname labels). Cross-TLD brand siblings (e.g. `galaxus.ch` ↔ `static03.galaxus.com`) will be recorded as third-party — downstream tooling can group them by owner if needed. Keeping the filter simple avoids lossy guesses.
-
-**Service-worker wake-up race.** `chrome.storage.session.get` (used to restore `isRecording` after an MV3 SW restart) is async. webRequest listeners can fire before the restore completes. We handle this by gating capture at `onCompleted` — which runs after the network round-trip, by which time state is restored — rather than at `onBeforeRequest`. A `lifetimeRequestEvents` counter (exposed via the popup) lets you confirm listeners are firing regardless of recording state.
-
-**No response body access.** MV3 `webRequest` is observation-only — response bodies aren't available. We capture headers (status, cookies, Privacy Sandbox attribution registrations) but not the response body. For an audit focused on what _leaves_ the browser, this is the right tradeoff.
+- **MAIN vs ISOLATED content scripts.** Isolated-world scripts share the DOM but not JS prototypes, so `Document.prototype.cookie` overrides from there are invisible to page code. Page hooks run with `"world": "MAIN"` (Chrome 111+) and post events through the isolated-world bridge via `window.postMessage` → service worker.
+- **`dataLayer` pre-seed.** GTM's inline snippet pushes synchronously before any polling patch could catch it. We define `window.dataLayer` with a getter/setter at `document_start` so every assignment and push is instrumented from the first byte.
+- **First-party detection.** Plain eTLD+1 on the last two labels. `galaxus.ch` vs `static03.galaxus.com` will be recorded as third-party — downstream groups them by owner if needed. Simpler and lossless.
+- **SW wake-up race.** `chrome.storage.session.get` is async; webRequest listeners can fire before the restore completes. The recording gate lives in `pushCapture` (called from `onCompleted`), so capture decisions happen after state is restored.
+- **No response bodies.** MV3 `webRequest` is observation-only. We capture headers (status, cookies, Privacy Sandbox) but not response payloads. For auditing what *leaves* the browser, this is the right tradeoff.
 
 ## Files
 
 ```
-manifest.json     MV3 manifest — host_permissions <all_urls>, two content scripts (MAIN + ISOLATED)
-background.js     Service worker: webRequest + cookies.onChanged, diagnostics
-page-hooks.js     MAIN-world content script — document.cookie, Storage, fetch, sendBeacon, dataLayer, gtag, Privacy Sandbox hooks
-content.js        ISOLATED-world content script — postMessage bridge + DOM MutationObserver
-popup.html        Minimal capture-control UI
-popup.js          Start/stop/export/clear + live counters + diagnostic line
-icons/            Extension icons (16/48/128)
+src/background/   service worker (webRequest, cookies.onChanged, message handler)
+src/main-world/   MAIN-world page hooks (cookies, Storage, fetch, dataLayer, gtag, Privacy Sandbox)
+src/isolated-world/  ISOLATED-world bridge + MutationObserver
+src/popup/        start/stop/export/clear UI
+manifest.json     MV3 manifest (<all_urls>, two content scripts, MAIN + ISOLATED)
 ```
